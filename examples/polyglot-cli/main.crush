@@ -1,0 +1,59 @@
+// examples/polyglot-cli — profile a CSV with NumPy, Node and Rust.
+//
+//   ./run.sh data.csv
+//   ./run.sh --json data.csv       # canonical JSON report, for pipelines
+//   ./run.sh --strict data.csv     # exit 1 when the audit finds anything
+//
+// Paths are relative to the directory you run it from, which is both the
+// filesystem sandbox root and where the .polyglot scratch directory goes.
+
+import polyglot { polyglot_profile, polyglot_report }
+
+fn usage() {
+    io.print("usage: profile [--json] [--strict] <file.csv>")
+    io.print("  --json    print the canonical JSON report instead of the table")
+    io.print("  --strict  exit 1 when the numeric audit finds loose or non-finite values")
+}
+
+fn main() {
+    let args = sys.args()
+    let strict = false
+    let as_json = false
+    let path = ""
+    for a in args {
+        if a == "--strict" {
+            strict = true
+        } else {
+            if a == "--json" {
+                as_json = true
+            } else {
+                if path == "" {
+                    path = a
+                } else {
+                    usage()
+                    sys.exit(2)
+                }
+            }
+        }
+    }
+    if path == "" {
+        usage()
+        sys.exit(2)
+    }
+    if fs.exists(path) != 1 {
+        io.print("profile: no such file: " + path)
+        sys.exit(2)
+    }
+
+    let outcome = polyglot_profile(fs.read(path), ",")
+    if !outcome.ok {
+        io.print("profile: " + outcome.error)
+        sys.exit(1)
+    }
+    if as_json {
+        io.print(outcome.value["canon"])
+    } else {
+        io.print(polyglot_report(outcome.value))
+    }
+    if strict && len(outcome.value["warnings"]) > 0 { sys.exit(1) }
+}

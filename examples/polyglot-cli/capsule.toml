@@ -1,0 +1,27 @@
+[capsule]
+name        = "polyglot-cli"
+version     = "0.1.0"
+description = "CSV profiler CLI over polyglot.crush: NumPy stats, a Node digest, and a Rust strict-numeric audit"
+entry       = "main.crush"
+language    = "crush"
+category    = "cli"
+
+[capabilities]
+required = [
+    "fs.exists",
+    "fs.read",
+    "polyglot.python",
+    "polyglot.javascript",
+    "polyglot.bash",
+]
+optional = []
+
+[[dependencies]]
+name = "polyglot"
+path = "../.."
+
+# Needed directly: squeeze resolves imports against the checking capsule's own
+# dependencies, not its dependencies' dependencies.
+[[dependencies]]
+name = "csv"
+path = "../../../csv-crush"

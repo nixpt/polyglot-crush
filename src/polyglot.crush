@@ -1,0 +1,175 @@
+// ============================================================================
+// polyglot.crush — CSV profiling across four runtimes
+// ============================================================================
+//
+// A CSV goes in; a Markdown profile comes out, with each job done by the
+// runtime that does it best:
+//
+//   Crush   parses the CSV (csv-crush) and assembles the report
+//   NumPy   computes the statistics, tolerantly parsing numbers
+//   Node    canonicalises the report and hashes it (stable digest)
+//   Rust    compiled at run time by @bash; audits the numbers strictly
+//
+// The three guest runtimes cannot see Crush variables except through the
+// marshaling rules, so the handshake is a directory:
+//
+//   $POLYGLOT_ROOT   capsule root, holds rust/audit.rs   (default ".")
+//   $POLYGLOT_WORK   scratch directory for input/audit   (default ".polyglot")
+//
+// Python writes $POLYGLOT_WORK/input.csv, the Rust helper reads it and writes
+// $POLYGLOT_WORK/audit.json, and the next Python block reads that back.
+//
+// API:
+//   polyglot_profile(text, delim) -> {ok, value, error}
+//   polyglot_report(value)        -> printable Markdown report
+//
+// Requires `--polyglot` (polyglot.python, polyglot.javascript,
+// polyglot.bash). No Crush filesystem capabilities: the blocks use their own
+// host authority for the scratch files.
+// ============================================================================
+
+import csv { csv_parse }
+
+// Guest imports live inside the blocks: a module may contain only definitions
+// and imports, so a top-level `use @lang …` is rejected (it is init code).
+
+// polyglot_profile: profile every numeric column of a delimited text table.
+//
+// Returns {ok: true, value: {columns, stats, audit, digest, table, warnings}}
+// or {ok: false, value: {}, error: "..."} when there is nothing to profile.
+fn polyglot_profile(text, delim) {
+    let rows = csv_parse(text, delim)
+    if len(rows) < 2 {
+        return {"ok": false, "value": {}, "error": "need a header row and at least one data row"}
+    }
+    let header = rows[0]
+    let body = []
+    for r in 1..len(rows) { body.push(rows[r]) }
+
+    // NumPy: tolerant numeric parsing and the statistics. `float()` accepts
+    // "1_000", "NaN" and "inf", which strict parsers reject; non-finite values
+    // are counted and kept out of the stats so one "NaN" cannot poison a column.
+    @python -> (numeric, stats) {
+import math
+import os
+import numpy
+names = header
+records = body
+numeric = []
+stats = {}
+for j, name in enumerate(names):
+    values = []
+    for r in records:
+        cell = (r[j] if j < len(r) else "").strip()
+        if cell == "":
+            continue
+        try:
+            values.append(float(cell))
+        except ValueError:
+            continue
+    finite = [v for v in values if math.isfinite(v)]
+    if finite:
+        a = numpy.array(finite, dtype=float)
+        numeric.append(name)
+        stats[name] = {
+            "n": int(a.size),
+            "nonfinite": len(values) - len(finite),
+            "mean": float(a.mean()),
+            "std": float(a.std(ddof=1)) if a.size > 1 else 0.0,
+            "min": float(a.min()),
+            "p25": float(numpy.percentile(a, 25)),
+            "median": float(numpy.median(a)),
+            "p75": float(numpy.percentile(a, 75)),
+            "max": float(a.max()),
+        }
+work = os.environ.get("POLYGLOT_WORK", ".polyglot")
+os.makedirs(work, exist_ok=True)
+import csv as _csv
+with open(os.path.join(work, "input.csv"), "w", newline="") as fh:
+    w = _csv.writer(fh)
+    w.writerow(names)
+    for r in records:
+        w.writerow((r + [""] * len(names))[: len(names)])
+}
+    if len(numeric) == 0 {
+        return {"ok": false, "value": {}, "error": "no numeric columns"}
+    }
+
+    // Rust: there is no @rust block, so compile the helper with rustc from
+    // @bash and run it over the same table. It writes JSON; the next Python
+    // block brings it back, because @bash has no value marshaling.
+    @bash {
+set -eu
+WORK="${POLYGLOT_WORK:-.polyglot}"
+ROOT="${POLYGLOT_ROOT:-.}"
+mkdir -p "$WORK"
+if [ ! -x "$WORK/audit" ] || [ "$ROOT/rust/audit.rs" -nt "$WORK/audit" ]; then
+    rustc -O -A warnings -o "$WORK/audit" "$ROOT/rust/audit.rs"
+fi
+"$WORK/audit" "$WORK/input.csv" > "$WORK/audit.json"
+}
+
+    @python -> audit {
+import json
+import os
+work = os.environ.get("POLYGLOT_WORK", ".polyglot")
+with open(os.path.join(work, "audit.json")) as fh:
+    audit = json.load(fh)
+}
+
+    let warnings = []
+    for col in audit["columns"] {
+        if col["loose_only"] > 0 {
+            let where = col["name"] + ": " + conv.to_str(col["loose_only"])
+            warnings.push(where + " loose value(s), e.g. " + col["loose_example"])
+        }
+        if col["nonfinite"] > 0 {
+            let where = col["name"] + ": " + conv.to_str(col["nonfinite"])
+            warnings.push(where + " non-finite value(s) left out of the stats")
+        }
+    }
+
+    // Node: one canonical JSON form (sorted keys) covering the numbers, the
+    // audit and the warnings; its SHA-256 prefix is the digest, and `--json`
+    // prints exactly this text, so the digest can be recomputed from output.
+    // Outputs must be declared with const/let: a bare assignment is not
+    // recognised by the binding check.
+    @javascript -> (canon, digest, table) {
+const crypto = require("node:crypto");
+const sorted = (o) => Array.isArray(o)
+    ? o.map(sorted)
+    : (o && typeof o === "object"
+        ? Object.fromEntries(Object.keys(o).sort().map((k) => [k, sorted(o[k])]))
+        : o);
+const report = {numeric: numeric, stats: stats, audit: audit, warnings: warnings};
+const canon = JSON.stringify(sorted(report));
+const digest = crypto.createHash("sha256").update(canon).digest("hex").slice(0, 16);
+const head = ["column", "n", "mean", "std", "p25", "p50", "p75"];
+const fmt = (v) => Number(v).toFixed(3);
+const lines = ["| " + head.join(" | ") + " |", "|" + head.map(() => "---").join("|") + "|"];
+for (const c of numeric) {
+    const s = stats[c];
+    lines.push("| " + [c, String(s.n), fmt(s.mean), fmt(s.std), fmt(s.p25), fmt(s.median), fmt(s.p75)].join(" | ") + " |");
+}
+const table = lines.join("\n");
+}
+
+    let value = {}
+    value["columns"] = numeric
+    value["stats"] = stats
+    value["canon"] = canon
+    value["audit"] = audit
+    value["digest"] = digest
+    value["table"] = table
+    value["warnings"] = warnings
+    return {"ok": true, "value": value, "error": ""}
+}
+
+// polyglot_report: the printable form of a profile value.
+fn polyglot_report(value) {
+    let lines = [value["table"], ""]
+    lines.push("digest: " + value["digest"])
+    lines.push("rows audited: " + conv.to_str(value["audit"]["rows"]))
+    for w in value["warnings"] { lines.push("warning: " + w) }
+    return str.join(lines, "\n")
+}

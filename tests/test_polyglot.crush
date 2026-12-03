@@ -1,0 +1,56 @@
+// Tests for polyglot.crush. The suite runs with --polyglot and a scratch
+// directory in POLYGLOT_WORK (run-tests.sh sets both).
+
+import polyglot { polyglot_profile, polyglot_report }
+import crush_test { suite_new, suite_test, suite_run, assert_eq, assert_true, assert_false }
+import crush_test { assert_approx, assert_contains }
+
+fn main() {
+    let s = suite_new("polyglot.profile", "tests/test_polyglot.crush")
+
+    suite_test(s, "numpy statistics", || {
+        let text = "name,score,age\nada,10,36\nalan,7,41\ngrace,9.5,45\n\"hopper, jr\",8,37\n"
+        let r = polyglot_profile(text, ",")
+        assert_true(r.ok, "profile succeeds")
+        assert_eq(str.join(r.value["columns"], ","), "score,age", "numeric columns")
+        assert_eq(r.value["stats"]["score"]["n"], 4, "finite row count")
+        assert_approx(r.value["stats"]["score"]["mean"], 8.625, 0.0000001, "mean")
+        assert_approx(r.value["stats"]["score"]["median"], 8.75, 0.0000001, "median")
+        assert_approx(r.value["stats"]["age"]["std"], 4.1129877, 0.000001, "sample std")
+        assert_eq(str.len(r.value["digest"]), 16, "digest is 16 hex chars")
+        assert_contains(r.value["table"], "| age |", "table has the age row")
+        assert_contains(r.value["canon"], "\"audit\"", "canonical JSON carries the audit")
+        assert_contains(r.value["canon"], "\"warnings\"", "canonical JSON carries the warnings")
+        assert_eq(r.value["audit"]["rows"], 4, "rust audited every data row")
+        assert_eq(len(r.value["warnings"]), 0, "clean table has no warnings")
+        assert_contains(polyglot_report(r.value), "digest: ", "report prints the digest")
+    })
+
+    suite_test(s, "loose numbers are reported", || {
+        let text = "name,score\nada,1_000\nalan,NaN\n"
+        let r = polyglot_profile(text, ",")
+        assert_true(r.ok, "profile succeeds")
+        assert_eq(r.value["stats"]["score"]["n"], 1, "only the finite number is profiled")
+        assert_eq(r.value["stats"]["score"]["nonfinite"], 1, "NaN is counted")
+        assert_eq(len(r.value["warnings"]), 2, "loose and non-finite warnings")
+    })
+
+    suite_test(s, "digest is stable", || {
+        let text = "x\n1\n2\n3\n"
+        let a = polyglot_profile(text, ",")
+        let b = polyglot_profile(text, ",")
+        assert_true(a.ok && b.ok, "both profiles succeed")
+        assert_eq(a.value["digest"], b.value["digest"], "same input, same digest")
+    })
+
+    suite_test(s, "rejects tables with nothing to profile", || {
+        let r = polyglot_profile("city,country\nBerlin,DE\n", ",")
+        assert_false(r.ok, "no numeric columns is an error")
+        assert_eq(r.error, "no numeric columns", "error text")
+        let empty = polyglot_profile("only,a,header\n", ",")
+        assert_false(empty.ok, "a header without rows is an error")
+        assert_eq(empty.error, "need a header row and at least one data row", "error text")
+    })
+
+    suite_run(s, "text", "")
+}

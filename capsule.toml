@@ -1,0 +1,19 @@
+[capsule]
+name        = "polyglot"
+version     = "0.1.0"
+description = "CSV profiler that hands each job to the runtime that does it best: NumPy for statistics, Node for canonical JSON and digests, Rust (compiled by @bash) for a strict numeric audit, all orchestrated from Crush."
+entry       = "src/polyglot.crush"
+language    = "crush"
+category    = "library"
+
+[capabilities]
+required = [
+    "polyglot.python",
+    "polyglot.javascript",
+    "polyglot.bash",
+]
+optional = []
+
+[[dependencies]]
+name = "csv"
+path = "../csv-crush"
