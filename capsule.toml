@@ -16,4 +16,5 @@ optional = []
 
 [[dependencies]]
 name = "csv"
-path = "../csv-crush"
+git  = "https://github.com/nixpt/csv-crush"
+tag  = "v0.1.0"

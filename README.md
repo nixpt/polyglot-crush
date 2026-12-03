@@ -185,3 +185,8 @@ The CLI checks cover a quoted field (`"hopper, jr"`), loose numbers (`1_000`),
 non-finite values (`NaN`, `inf`), a hex-looking value (`0x10`), a table with no
 numbers, a missing file, and the digest tie between `--json` and the table
 (sha256 of the JSON must equal the reported prefix).
+
+## License
+
+Licensed under either of [MIT](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE) at
+your option.
