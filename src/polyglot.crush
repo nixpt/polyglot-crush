@@ -37,7 +37,7 @@ import csv { csv_parse }
 //
 // Returns {ok: true, value: {columns, stats, audit, digest, table, warnings}}
 // or {ok: false, value: {}, error: "..."} when there is nothing to profile.
-fn polyglot_profile(text, delim) {
+pub fn polyglot_profile(text, delim) {
     let rows = csv_parse(text, delim)
     if len(rows) < 2 {
         return {"ok": false, "value": {}, "error": "need a header row and at least one data row"}
@@ -166,7 +166,7 @@ const table = lines.join("\n");
 }
 
 // polyglot_report: the printable form of a profile value.
-fn polyglot_report(value) {
+pub fn polyglot_report(value) {
     let lines = [value["table"], ""]
     lines.push("digest: " + value["digest"])
     lines.push("rows audited: " + conv.to_str(value["audit"]["rows"]))
