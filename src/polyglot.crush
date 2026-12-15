@@ -13,11 +13,18 @@
 // The three guest runtimes cannot see Crush variables except through the
 // marshaling rules, so the handshake is a directory:
 //
-//   $POLYGLOT_ROOT   capsule root, holds rust/audit.rs   (default ".")
-//   $POLYGLOT_WORK   scratch directory for input/audit   (default ".polyglot")
+//   $POLYGLOT_ROOT   capsule root, holds rust/audit.rs   (absolute; required)
+//   $POLYGLOT_WORK   private scratch directory           (absolute; required)
+//
+// Both are required and have no default. POLYGLOT_WORK must exist, be owned
+// by the current user, have mode 0700 and not be a symlink; POLYGLOT_ROOT
+// must be an absolute path; PYTHONSAFEPATH must be set (Python 3.11+). A run
+// refuses to start otherwise (see README).
 //
 // Python writes $POLYGLOT_WORK/input.csv, the Rust helper reads it and writes
-// $POLYGLOT_WORK/audit.json, and the next Python block reads that back.
+// $POLYGLOT_WORK/audit.json, and the next Python block reads that back. The
+// helper binary is built here from rust/audit.rs and cached as
+// $POLYGLOT_WORK/audit-<sha256 of audit.rs>; nothing else is ever executed.
 //
 // API:
 //   polyglot_profile(text, delim) -> {ok, value, error}
@@ -49,9 +56,36 @@ pub fn polyglot_profile(text, delim) {
     // NumPy: tolerant numeric parsing and the statistics. `float()` accepts
     // "1_000", "NaN" and "inf", which strict parsers reject; non-finite values
     // are counted and kept out of the stats so one "NaN" cannot poison a column.
+    // Fail before any block touches the filesystem unless POLYGLOT_WORK is
+    // a private directory and POLYGLOT_ROOT is absolute.
+    @bash {
+set -eu
+fail() { echo "polyglot: $*" >&2; exit 1; }
+WORK="${POLYGLOT_WORK:-}"
+[ -n "$WORK" ] || fail "POLYGLOT_WORK is not set. Create a private directory and export it, for example: export POLYGLOT_WORK=\"\$(mktemp -d)\" (mktemp -d makes it mode 0700)"
+case "$WORK" in /*) ;; *) fail "POLYGLOT_WORK must be an absolute path" ;; esac
+while [ "${#WORK}" -gt 1 ] && [ "${WORK%/}" != "$WORK" ]; do WORK="${WORK%/}"; done
+[ ! -L "$WORK" ] || fail "POLYGLOT_WORK must not be a symlink"
+[ -d "$WORK" ] || fail "POLYGLOT_WORK does not exist or is not a directory: create it with mkdir -m 700"
+[ "$(stat -c %u -- "$WORK")" = "$(id -u)" ] || fail "POLYGLOT_WORK must be owned by the current user"
+[ "$(stat -c %a -- "$WORK")" = "700" ] || fail "POLYGLOT_WORK must have mode 0700 (chmod 700)"
+ROOT="${POLYGLOT_ROOT:-}"
+case "$ROOT" in /*) ;; *) fail "POLYGLOT_ROOT must be set to an absolute path (the capsule checkout)" ;; esac
+[ -n "${PYTHONSAFEPATH:-}" ] || fail "PYTHONSAFEPATH is not set. Export PYTHONSAFEPATH=1 (Python 3.11+) so @python blocks never import from the working directory"
+python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || fail "python3 must be 3.11 or newer (PYTHONSAFEPATH is ignored by older versions)"
+}
+
+    // `python3 -I` is not available to a block (the host runs `python3 -c`),
+    // so the nearest equivalents are used together: PYTHONSAFEPATH (required
+    // above; keeps the working directory off sys.path from interpreter
+    // start, before the host's own marshaling code imports json), and, as a
+    // second layer, the first lines of every @python block drop the working
+    // directory and any relative entry from sys.path.
     @python -> (numeric, stats) {
-import math
+import sys
 import os
+sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != os.path.realpath(os.getcwd())]
+import math
 import numpy
 names = header
 records = body
@@ -82,8 +116,7 @@ for j, name in enumerate(names):
             "p75": float(numpy.percentile(a, 75)),
             "max": float(a.max()),
         }
-work = os.environ.get("POLYGLOT_WORK", ".polyglot")
-os.makedirs(work, exist_ok=True)
+work = os.environ["POLYGLOT_WORK"]
 import csv as _csv
 with open(os.path.join(work, "input.csv"), "w", newline="") as fh:
     w = _csv.writer(fh)
@@ -98,21 +131,51 @@ with open(os.path.join(work, "input.csv"), "w", newline="") as fh:
     // Rust: there is no @rust block, so compile the helper with rustc from
     // @bash and run it over the same table. It writes JSON; the next Python
     // block brings it back, because @bash has no value marshaling.
+    // The helper is built from the capsule's own rust/audit.rs (from a copy
+    // taken into the private work directory) and cached under a name that
+    // carries the hash of that source. A cached binary runs only if it is a
+    // regular file with a recorded sha256 that still matches; anything else
+    // under that name is refused, never run.
     @bash {
 set -eu
-WORK="${POLYGLOT_WORK:-.polyglot}"
-ROOT="${POLYGLOT_ROOT:-.}"
-mkdir -p "$WORK"
-if [ ! -x "$WORK/audit" ] || [ "$ROOT/rust/audit.rs" -nt "$WORK/audit" ]; then
-    rustc -O -A warnings -o "$WORK/audit" "$ROOT/rust/audit.rs"
+fail() { echo "polyglot: $*" >&2; exit 1; }
+WORK="${POLYGLOT_WORK:-}"
+[ -n "$WORK" ] || fail "POLYGLOT_WORK is not set. Create a private directory and export it, for example: export POLYGLOT_WORK=\"\$(mktemp -d)\" (mktemp -d makes it mode 0700)"
+case "$WORK" in /*) ;; *) fail "POLYGLOT_WORK must be an absolute path" ;; esac
+while [ "${#WORK}" -gt 1 ] && [ "${WORK%/}" != "$WORK" ]; do WORK="${WORK%/}"; done
+[ ! -L "$WORK" ] || fail "POLYGLOT_WORK must not be a symlink"
+[ -d "$WORK" ] || fail "POLYGLOT_WORK does not exist or is not a directory: create it with mkdir -m 700"
+[ "$(stat -c %u -- "$WORK")" = "$(id -u)" ] || fail "POLYGLOT_WORK must be owned by the current user"
+[ "$(stat -c %a -- "$WORK")" = "700" ] || fail "POLYGLOT_WORK must have mode 0700 (chmod 700)"
+ROOT="${POLYGLOT_ROOT:-}"
+case "$ROOT" in /*) ;; *) fail "POLYGLOT_ROOT must be set to an absolute path (the capsule checkout)" ;; esac
+[ -n "${PYTHONSAFEPATH:-}" ] || fail "PYTHONSAFEPATH is not set. Export PYTHONSAFEPATH=1 (Python 3.11+) so @python blocks never import from the working directory"
+python3 -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || fail "python3 must be 3.11 or newer (PYTHONSAFEPATH is ignored by older versions)"
+[ -f "$ROOT/rust/audit.rs" ] || fail "no rust/audit.rs under POLYGLOT_ROOT ($ROOT)"
+BUILD="$(mktemp -d "$WORK/build.XXXXXX")"
+trap 'rm -rf "$BUILD"' EXIT
+cp -- "$ROOT/rust/audit.rs" "$BUILD/audit.rs"
+SRC_SHA="$(sha256sum "$BUILD/audit.rs" | cut -d' ' -f1)"
+BIN="$WORK/audit-$SRC_SHA"
+if [ -e "$BIN" ] || [ -L "$BIN" ] || [ -e "$BIN.sha256" ] || [ -L "$BIN.sha256" ]; then
+    { [ -f "$BIN" ] && [ ! -L "$BIN" ] && [ -f "$BIN.sha256" ] && [ ! -L "$BIN.sha256" ]; } || fail "refusing cached helper $BIN: not a regular file with a build record"
+    [ "$(stat -c %u -- "$BIN")" = "$(id -u)" ] || fail "refusing cached helper $BIN: not owned by the current user"
+    [ "$(sha256sum "$BIN" | cut -d' ' -f1)" = "$(cat -- "$BIN.sha256")" ] || fail "refusing cached helper $BIN: it does not match what was built here; delete it to rebuild"
+else
+    rustc -O -A warnings -o "$BUILD/audit" "$BUILD/audit.rs"
+    sha256sum "$BUILD/audit" | cut -d' ' -f1 > "$BUILD/audit.sha256"
+    mv -- "$BUILD/audit.sha256" "$BIN.sha256"
+    mv -- "$BUILD/audit" "$BIN"
 fi
-"$WORK/audit" "$WORK/input.csv" > "$WORK/audit.json"
+"$BIN" "$WORK/input.csv" > "$WORK/audit.json"
 }
 
     @python -> audit {
-import json
+import sys
 import os
-work = os.environ.get("POLYGLOT_WORK", ".polyglot")
+sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != os.path.realpath(os.getcwd())]
+import json
+work = os.environ["POLYGLOT_WORK"]
 with open(os.path.join(work, "audit.json")) as fh:
     audit = json.load(fh)
 }

@@ -1,5 +1,16 @@
 # polyglot-crush
 
+> **Security warning: granting `polyglot.*` means running code as yourself.**
+> The `@python`, `@javascript` and `@bash` blocks are ordinary processes of
+> your user, outside Crush's capability model: `--fs-root`, `--fs` and the
+> other grants do **not** confine them, and the blocks can read and write
+> anything you can. Run this capsule only on code you have read, in a
+> directory you control (not a downloaded dataset folder), with
+> `POLYGLOT_WORK` set to a private directory, ideally inside your own
+> container or VM. Since 0.1.1 the capsule also refuses to start unless
+> `POLYGLOT_WORK` is private, `POLYGLOT_ROOT` is absolute and
+> `PYTHONSAFEPATH` is set (see below).
+
 A CSV profiler that hands each part of the job to the runtime that does it
 best, all orchestrated from Crush:
 
@@ -55,6 +66,12 @@ the rounded fixed-width form exists only in the Markdown table.
 ./run.sh fixtures/text.csv           # exits 1: no numeric columns
 ```
 
+`run.sh` needs `POLYGLOT_WORK` set first; it does not pick a default:
+
+```sh
+export POLYGLOT_WORK="$(mktemp -d)"   # mktemp -d creates it with mode 0700
+```
+
 An empty scratch directory makes a run compile the helper (**0.27 s** with a
 warm `rustc`; about **1.4 s** the first time the toolchain runs on this host).
 Later runs reuse the binary and take **0.20 s**.
@@ -81,13 +98,32 @@ fresh interpreter, and only the names declared after `->` come back.
 `@bash` blocks receive **no** Crush variables (crush-ast #255) and cannot return
 values, so the three guests meet in a directory:
 
-| variable | meaning | default |
+| variable | meaning | requirement |
 | --- | --- | --- |
-| `POLYGLOT_ROOT` | capsule checkout containing `rust/audit.rs` | `.` |
-| `POLYGLOT_WORK` | scratch directory for `input.csv`, `audit.json`, the compiled helper | `.polyglot` |
+| `POLYGLOT_ROOT` | capsule checkout containing `rust/audit.rs` | required, absolute path (`.` and relative paths are refused) |
+| `POLYGLOT_WORK` | scratch directory for `input.csv`, `audit.json`, the compiled helper | required, absolute, exists, owned by you, mode `0700`, not a symlink |
+| `PYTHONSAFEPATH` | keeps the working directory off `sys.path` in `@python` blocks | required, any non-empty value; needs Python 3.11+ |
 
-`examples/polyglot-cli/run.sh` and `run-tests.sh` export both. If you call
-`polyglot_profile` from your own program, set them yourself.
+There are no defaults: a run that does not meet these refuses to start, before
+any block writes a file, with a message saying what to fix. `run.sh` and
+`run-tests.sh` export the three; if you call `polyglot_profile` from your own
+program, set them yourself.
+
+**The Rust helper.** The capsule only ever executes a helper it built. It
+copies `rust/audit.rs` into `POLYGLOT_WORK`, hashes that copy and caches the
+build as `$POLYGLOT_WORK/audit-<sha256 of audit.rs>` with a `.sha256` record
+of the binary beside it. A cached helper is run only if it is a regular file,
+owned by you, whose hash still matches its record; anything else under that
+name is refused (delete it to rebuild), and helpers under any other name are
+never run. Because `POLYGLOT_WORK` must be private, other users cannot place
+files in it; the record catches a stale or altered cache entry.
+
+**Python blocks.** The block syntax runs `python3 -c`, so `python3 -I` is not
+available. The equivalent used instead is `PYTHONSAFEPATH` (required, so the
+working directory is never on `sys.path`, including for the host's own
+marshaling code) plus a `sys.path` filter at the top of every `@python` block.
+`PYTHONPATH`, site hooks and other user-controlled interpreter settings are
+still yours to control.
 
 ## API
 
@@ -168,7 +204,8 @@ is missing, so `./check-crush.sh` stays green on a host without the toolchain.
 - **`@bash` marshals nothing**, and its stdout is program output, so the Rust
   helper writes a file and stays silent.
 - **Polyglot is ambient authority.** `--polyglot` blocks run as your user
-  outside the capability model; only enable it for programs you trust.
+  outside the capability model; only enable it for programs you trust (see the
+  warning at the top).
 - **Fresh interpreter per block**, so NumPy is imported once per block, not once
   per run.
 
@@ -176,6 +213,8 @@ is missing, so `./check-crush.sh` stays green on a host without the toolchain.
 
 ```sh
 ./run-tests.sh                      # crush-test suite: stats, warnings, digest, errors
+./tests/negative.sh                 # refusals: unsafe work dir/root, planted helper, shadow modules
+                                    # (run-tests.sh runs it too)
 ./examples/polyglot-cli/tests.sh    # CLI: exit codes, output, digest determinism
 ./scripts/style.sh                  # polish fmt + lint
 ./check-crush.sh polyglot-crush     # all three, from the workspace root

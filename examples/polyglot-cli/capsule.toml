@@ -1,6 +1,6 @@
 [capsule]
 name        = "polyglot-cli"
-version     = "0.1.0"
+version     = "0.1.1"
 description = "CSV profiler CLI over polyglot.crush: NumPy stats, a Node digest, and a Rust strict-numeric audit"
 entry       = "main.crush"
 language    = "crush"
