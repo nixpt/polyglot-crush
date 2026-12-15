@@ -1,0 +1,7 @@
+// Driver for tests/negative.sh: profile a tiny table once and print the digest.
+import polyglot { polyglot_profile }
+
+fn main() {
+    let r = polyglot_profile("name,score\nada,10\nalan,7\n", ",")
+    if r.ok { print("profiled digest=" + r.value["digest"]) } else { print("error: " + r.error) }
+}

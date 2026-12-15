@@ -1,6 +1,6 @@
 [capsule]
 name        = "polyglot"
-version     = "0.1.0"
+version     = "0.1.1"
 description = "CSV profiler that hands each job to the runtime that does it best: NumPy for statistics, Node for canonical JSON and digests, Rust (compiled by @bash) for a strict numeric audit, all orchestrated from Crush."
 entry       = "src/polyglot.crush"
 language    = "crush"

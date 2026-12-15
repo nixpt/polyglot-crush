@@ -26,11 +26,11 @@ CSV_DIR="${CSV_DIR:-../csv-crush/src}"
 }
 
 export POLYGLOT_ROOT="$PWD"
-export POLYGLOT_WORK="$PWD/.polyglot-tests"
-rm -rf "$POLYGLOT_WORK"
-mkdir -p "$POLYGLOT_WORK"
-# Left in place afterwards as a build cache for the Rust helper; .gitignore
-# covers it, and the examples' tests clean their own scratch directory.
+export PYTHONSAFEPATH=1
+# A fresh private directory (mktemp -d is mode 0700), removed on exit.
+POLYGLOT_WORK="$(mktemp -d "${TMPDIR:-/tmp}/polyglot-tests.XXXXXX")"
+export POLYGLOT_WORK
+trap 'rm -rf "$POLYGLOT_WORK"' EXIT
 
 if ! output=$(crush run -L src -L "$CRUSH_TEST_DIR" -L "$CSV_DIR" \
     --polyglot --max-steps "${TEST_MAX_STEPS:-50000000}" \
@@ -39,3 +39,6 @@ if ! output=$(crush run -L src -L "$CRUSH_TEST_DIR" -L "$CSV_DIR" \
     exit 1
 fi
 printf '%s\n' "$output"
+
+# Refusal tests: unsafe POLYGLOT_WORK / POLYGLOT_ROOT, planted helpers, shadow modules.
+CSV_DIR="$CSV_DIR" ./tests/negative.sh

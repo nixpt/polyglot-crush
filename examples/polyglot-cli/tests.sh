@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke tests for the polyglot profiler CLI. Each case runs the wrapper from a
-# scratch directory, which is both the sandbox root and the scratch space.
+# scratch directory (the sandbox root); POLYGLOT_WORK is a separate private dir.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
@@ -14,10 +14,10 @@ if [ -n "$missing" ]; then
     exit 0
 fi
 CLI="$HERE/run.sh"
-WORK="$HERE/.polyglot-test"
-rm -rf "$WORK"
-mkdir -p "$WORK"
-trap 'rm -rf "$WORK"' EXIT
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/polyglot-cli-test.XXXXXX")"
+POLYGLOT_WORK="$(mktemp -d "${TMPDIR:-/tmp}/polyglot-cli-work.XXXXXX")"
+export POLYGLOT_WORK
+trap 'rm -rf "$WORK" "$POLYGLOT_WORK"' EXIT
 cp "$HERE"/fixtures/*.csv "$WORK/"
 cd "$WORK"
 
